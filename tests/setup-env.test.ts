@@ -1,3 +1,4 @@
+import { describe, expect, it } from "vitest";
 import { homedir, tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";

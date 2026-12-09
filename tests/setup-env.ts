@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 /**
  * Drop this extension's own knobs before any test runs.
  *
@@ -13,7 +17,7 @@
  * Tests that need a knob set it themselves (and restore it), so clearing the
  * environment here can only remove ambient state.
  */
-import { beforeEach } from "vitest";
+import { afterAll, beforeEach } from "vitest";
 
 // Existing observer-mode fixtures exercise the explicitly supported legacy path.
 // Pi-owned suites unset this in their own beforeEach to test the real default.
@@ -24,3 +28,17 @@ beforeEach(() => {
 for (const key of Object.keys(process.env)) {
   if (key.startsWith("PI_CLAUDE_CLI_")) delete process.env[key];
 }
+
+/*
+ * Provider state (session-map.json, sysprompt/) goes to a temp dir, never the
+ * user's ~/.pi/agent/pi-claude-cli: legacy-mode tests left thousands of files
+ * there. Filled in before every test that has none, because tests that point
+ * it elsewhere delete it when they finish; a test's own dir is kept.
+ */
+const isolatedStateDir = mkdtempSync(
+  join(tmpdir(), "pi-claude-cli-test-state-"),
+);
+beforeEach(() => {
+  process.env.PI_CLAUDE_CLI_STATE_DIR ||= isolatedStateDir;
+});
+afterAll(() => rmSync(isolatedStateDir, { recursive: true, force: true }));
