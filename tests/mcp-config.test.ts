@@ -4,6 +4,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const mocks = vi.hoisted(() => ({
   writeFileSync: vi.fn(),
   unlinkSync: vi.fn(),
+  existsSync: vi.fn((_path: string) => true),
+  mkdirSync: vi.fn(),
   mkdtempSync: vi.fn((prefix: string) => `${prefix}a1b2c3`),
   rmSync: vi.fn(),
   tmpdir: vi.fn(() => "/tmp"),
@@ -13,6 +15,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("node:fs", () => ({
   writeFileSync: mocks.writeFileSync,
   unlinkSync: mocks.unlinkSync,
+  existsSync: mocks.existsSync,
+  mkdirSync: mocks.mkdirSync,
   mkdtempSync: mocks.mkdtempSync,
   rmSync: mocks.rmSync,
 }));
@@ -25,6 +29,7 @@ vi.mock("node:os", () => ({
 import {
   getCustomToolDefs,
   writeMcpConfig,
+  writeSchemaFile,
   cleanupMcpConfigFiles,
   resetMcpConfigCache,
 } from "../src/mcp-config";
@@ -339,6 +344,26 @@ describe("writeMcpConfig refresh", () => {
 
     expect(second.changed).toBe(false);
     expect(mocks.writeFileSync.mock.calls.length).toBe(afterFirst);
+  });
+
+  it("restores a deleted schema file without reporting a new surface", () => {
+    // The schema server reads this file at every CLI spawn; the OS temp
+    // cleaner can remove it from under a long-lived pi process.
+    const first = writeSchemaFile(defs("Servers: linear"));
+    const writes = mocks.writeFileSync.mock.calls.length;
+    mocks.existsSync.mockImplementation((p: string) => p !== first.schemaPath);
+
+    const again = writeSchemaFile(defs("Servers: linear"));
+
+    expect(again.schemaPath).toBe(first.schemaPath);
+    expect(again.version).toBe(first.version);
+    expect(again.changed).toBe(false);
+    expect(mocks.writeFileSync.mock.calls.length).toBe(writes + 1);
+    const restore = mocks.writeFileSync.mock.calls.at(-1)!;
+    expect(restore[0]).toBe(first.schemaPath);
+    expect(restore[1]).toBe(JSON.stringify(defs("Servers: linear")));
+    expectOwnerOnly(restore);
+    mocks.existsSync.mockImplementation(() => true);
   });
 
   it("rewrites the schema file when the tool surface changes", () => {

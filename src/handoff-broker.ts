@@ -47,9 +47,13 @@
  */
 
 import { createServer, type Server, type Socket } from "node:net";
-import { chmodSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, unlinkSync } from "node:fs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { runtimeFile, RUNTIME_FILE_MODE } from "./runtime-dir.js";
+import {
+  ensureRuntimeFile,
+  runtimeFile,
+  RUNTIME_FILE_MODE,
+} from "./runtime-dir.js";
 
 /** One MCP `tools/call` waiting for pi's result. */
 export interface HandoffCall {
@@ -117,14 +121,13 @@ let secretPath: string | undefined;
 
 /**
  * Stage the secret in an owner-only file and return its path, for handing to
- * the schema server. Written once; the runtime directory sweep removes it.
+ * the schema server. Called before every spawn: if something removed the file
+ * since (the OS temp cleaner, on a long-lived process), it is written again
+ * with the same in-memory secret. The runtime directory sweep removes it.
  */
 export function handoffSecretFile(): string {
-  if (!secretPath) {
-    const path = runtimeFile("handoff.secret");
-    writeFileSync(path, handoffSecret(), { mode: RUNTIME_FILE_MODE });
-    secretPath = path;
-  }
+  if (!secretPath) secretPath = runtimeFile("handoff.secret");
+  ensureRuntimeFile(secretPath, handoffSecret());
   return secretPath;
 }
 

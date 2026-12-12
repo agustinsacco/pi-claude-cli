@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { connect } from "node:net";
-import { statSync } from "node:fs";
+import { readFileSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -138,6 +138,36 @@ describe("handoff broker", () => {
     expect(handoffSecret()).toMatch(/^[0-9a-f]{64}$/);
     // Stable within the process: the CLI is spawned once with this path.
     expect(handoffSecretFile()).toBe(path);
+    cleanupRuntimeDir();
+  });
+
+  it("restores the secret file when something deletes it mid-process", () => {
+    // A long-lived pi process outlives the OS temp cleaner (macOS sweeps files
+    // under $TMPDIR it considers stale). Every CLI respawn hands the schema
+    // server this path; a missing file meant an empty secret, so every tool
+    // call came back "unauthorized handoff request: bad or missing secret".
+    const path = handoffSecretFile();
+    const secret = handoffSecret();
+    unlinkSync(path);
+
+    expect(handoffSecretFile()).toBe(path);
+    expect(readFileSync(path, "utf-8")).toBe(secret);
+    if (process.platform !== "win32") {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }
+    cleanupRuntimeDir();
+  });
+
+  it("restores the secret file when the whole runtime directory is gone", () => {
+    const path = handoffSecretFile();
+    const secret = handoffSecret();
+    rmSync(dirname(path), { recursive: true, force: true });
+
+    expect(handoffSecretFile()).toBe(path);
+    expect(readFileSync(path, "utf-8")).toBe(secret);
+    if (process.platform !== "win32") {
+      expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    }
     cleanupRuntimeDir();
   });
 
