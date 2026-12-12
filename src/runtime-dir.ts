@@ -20,9 +20,15 @@
  * Created lazily: a pi session that never spawns the CLI leaves nothing behind.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** Owner-only permissions for every file staged inside the runtime directory. */
 export const RUNTIME_FILE_MODE = 0o600;
@@ -38,6 +44,23 @@ export function runtimeDir(): string {
 /** Path to `name` inside the private directory. */
 export function runtimeFile(name: string): string {
   return join(runtimeDir(), name);
+}
+
+/**
+ * Write `content` to `path` unless the file is already there, recreating the
+ * private directory (0700) if it is gone. Returns true when it wrote.
+ *
+ * Files staged once per process are read again at every CLI spawn, and a pi
+ * process can outlive the OS temp cleaner: macOS removes files under $TMPDIR
+ * it considers stale. A deleted secret file turned every tool call into
+ * "unauthorized handoff request: bad or missing secret" until pi restarted.
+ * The caller keeps the content in memory, so restoring it is exact.
+ */
+export function ensureRuntimeFile(path: string, content: string): boolean {
+  if (existsSync(path)) return false;
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  writeFileSync(path, content, { mode: RUNTIME_FILE_MODE });
+  return true;
 }
 
 /**

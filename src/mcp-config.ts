@@ -28,7 +28,11 @@ import { createHash } from "node:crypto";
 import { writeFileSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runtimeFile, RUNTIME_FILE_MODE } from "./runtime-dir.js";
+import {
+  ensureRuntimeFile,
+  runtimeFile,
+  RUNTIME_FILE_MODE,
+} from "./runtime-dir.js";
 
 /** The name pi's schema server goes by in every MCP config written here. */
 export const MCP_SERVER_NAME = "custom-tools";
@@ -146,6 +150,10 @@ export function writeSchemaFile(toolDefs: McpToolDef[]): SchemaFileWrite {
   if (changed) {
     writeFileSync(schemaPath, schemaJson, { mode: RUNTIME_FILE_MODE });
     schemaPaths.add(schemaPath);
+  } else {
+    // Same surface, so same version: restore the file if the OS temp cleaner
+    // removed it. Not a change, so no new version and no process retirement.
+    ensureRuntimeFile(schemaPath, schemaJson);
   }
   return { schemaPath, changed, version };
 }
