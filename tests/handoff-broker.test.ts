@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { connect } from "node:net";
-import { readFileSync, rmSync, statSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -23,6 +31,7 @@ import {
   defaultSocketPath,
   handoffSecret,
   handoffSecretFile,
+  ensureHandoffBrokerBound,
   HANDOFF_REQUEST_TIMEOUT_MS,
 } from "../src/handoff-broker";
 import type { HandoffCall, HandoffResult } from "../src/handoff-broker";
@@ -168,6 +177,58 @@ describe("handoff broker", () => {
     if (process.platform !== "win32") {
       expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
     }
+    cleanupRuntimeDir();
+  });
+
+  it("refuses to restore the secret into a directory someone else recreated", () => {
+    // On Linux the runtime directory lives in a shared /tmp and its name is on
+    // the schema server's argv. Once the temp cleaner removes it, another
+    // user can recreate it first; the secret must never be written there.
+    if (process.platform === "win32") return;
+    const path = handoffSecretFile();
+    rmSync(dirname(path), { recursive: true, force: true });
+    mkdirSync(dirname(path));
+    chmodSync(dirname(path), 0o755);
+
+    expect(() => handoffSecretFile()).toThrow(/no longer private/);
+    expect(existsSync(path)).toBe(false);
+    cleanupRuntimeDir();
+  });
+
+  it("rebinds the socket at the same path when its file is removed", async () => {
+    if (process.platform === "win32") return;
+    const received: HandoffCall[] = [];
+    registerHandoffTarget("s1", {
+      onHandoffCall: (c) => {
+        received.push(c);
+        c.respond({ content: [{ type: "text", text: "ok" }] });
+      },
+    });
+    const path = await startHandoffBroker(defaultSocketPath());
+    const secret = handoffSecret();
+    rmSync(dirname(path), { recursive: true, force: true });
+
+    expect(await ensureHandoffBrokerBound()).toBe(path);
+    expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    const reply = await request(path, {
+      type: "call",
+      session: "s1",
+      toolUseId: "t1",
+      name: "search",
+      arguments: {},
+      secret,
+    });
+    expect(JSON.parse(reply).content[0].text).toBe("ok");
+    expect(received).toHaveLength(1);
+    cleanupRuntimeDir();
+  });
+
+  it("leaves a socket that is still there alone", async () => {
+    if (process.platform === "win32") return;
+    const path = await startHandoffBroker(defaultSocketPath());
+    const before = statSync(path).ino;
+    expect(await ensureHandoffBrokerBound()).toBe(path);
+    expect(statSync(path).ino).toBe(before);
     cleanupRuntimeDir();
   });
 

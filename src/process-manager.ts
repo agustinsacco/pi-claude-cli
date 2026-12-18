@@ -8,9 +8,9 @@
 
 import spawn from "cross-spawn";
 import { execSync } from "node:child_process";
-import { writeFileSync, unlinkSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import type { ChildProcess } from "node:child_process";
-import { runtimeFile, RUNTIME_FILE_MODE } from "./runtime-dir.js";
+import { runtimeFile, writeRuntimeFile } from "./runtime-dir.js";
 import {
   DEFAULT_SYSTEM_PROMPT_MODE,
   type SystemPromptMode,
@@ -206,10 +206,7 @@ export function spawnClaude(
     const tmpFile = systemPromptFilePath(
       options?.resumeSessionId ?? options?.newSessionId,
     );
-    writeFileSync(tmpFile, systemPrompt ?? "", {
-      encoding: "utf-8",
-      mode: RUNTIME_FILE_MODE,
-    });
+    writeRuntimeFile(tmpFile, systemPrompt ?? "");
     // `pi` mode replaces Claude Code's prompt outright; `claude` mode layers
     // pi's on top of it. See src/system-prompt-mode.ts for the trade-off.
     const mode = piContext

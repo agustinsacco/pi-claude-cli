@@ -6,6 +6,13 @@ const mocks = vi.hoisted(() => ({
   unlinkSync: vi.fn(),
   existsSync: vi.fn((_path: string) => true),
   mkdirSync: vi.fn(),
+  // The private runtime directory, as ensureRuntimeDir expects to find it.
+  lstatSync: vi.fn((_path: string) => ({
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+    uid: process.getuid?.() ?? 0,
+    mode: 0o40700,
+  })),
   mkdtempSync: vi.fn((prefix: string) => `${prefix}a1b2c3`),
   rmSync: vi.fn(),
   tmpdir: vi.fn(() => "/tmp"),
@@ -17,6 +24,7 @@ vi.mock("node:fs", () => ({
   unlinkSync: mocks.unlinkSync,
   existsSync: mocks.existsSync,
   mkdirSync: mocks.mkdirSync,
+  lstatSync: mocks.lstatSync,
   mkdtempSync: mocks.mkdtempSync,
   rmSync: mocks.rmSync,
 }));
@@ -363,6 +371,24 @@ describe("writeMcpConfig refresh", () => {
     expect(restore[0]).toBe(first.schemaPath);
     expect(restore[1]).toBe(JSON.stringify(defs("Servers: linear")));
     expectOwnerOnly(restore);
+    mocks.existsSync.mockImplementation(() => true);
+  });
+
+  it("restores a deleted legacy config file without rewriting the schema", () => {
+    const { configPath } = writeMcpConfig(defs("Servers: linear"));
+    const config = mocks.writeFileSync.mock.calls.find(
+      (c) => c[0] === configPath,
+    )!;
+    mocks.writeFileSync.mockClear();
+    mocks.existsSync.mockImplementation((p: string) => p !== configPath);
+
+    const again = writeMcpConfig(defs("Servers: linear"));
+
+    expect(again.changed).toBe(false);
+    expect(mocks.writeFileSync.mock.calls).toHaveLength(1);
+    expect(mocks.writeFileSync.mock.calls[0][0]).toBe(configPath);
+    expect(mocks.writeFileSync.mock.calls[0][1]).toBe(config[1]);
+    expectOwnerOnly(mocks.writeFileSync.mock.calls[0]);
     mocks.existsSync.mockImplementation(() => true);
   });
 

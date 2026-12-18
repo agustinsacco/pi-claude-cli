@@ -47,9 +47,10 @@
  */
 
 import { createServer, type Server, type Socket } from "node:net";
-import { chmodSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
+  ensureRuntimeDir,
   ensureRuntimeFile,
   runtimeFile,
   RUNTIME_FILE_MODE,
@@ -339,6 +340,34 @@ export function startHandoffBroker(
     });
   });
   return starting;
+}
+
+/**
+ * Bind the socket again if its file is gone, at the same path.
+ *
+ * The OS temp cleaner can remove the runtime directory, socket included, from
+ * under a pi process that runs for days. The server keeps listening on an
+ * unlinked inode nobody can reach, so every proxied tool call fails to
+ * connect. Rebinding at the same path also reaches parked CLI processes: their
+ * schema servers connect per call, by path, and the secret is unchanged.
+ * Calls already accepted on the old server finish there. Sessions stay
+ * attached: only the listener is replaced.
+ */
+export async function ensureHandoffBrokerBound(): Promise<string | undefined> {
+  const path = socketPath;
+  if (!path || process.platform === "win32") return path;
+  if (existsSync(path)) return path;
+  const old = server;
+  server = undefined;
+  socketPath = undefined;
+  starting = undefined;
+  try {
+    old?.close();
+  } catch {
+    /* already closed */
+  }
+  ensureRuntimeDir();
+  return startHandoffBroker(path);
 }
 
 /** Current socket path, if the broker is up. */
