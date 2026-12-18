@@ -38,7 +38,8 @@ See [the context contract](docs/CONTEXT-POLICY.md).
 - Keep pi's project/skill discovery and auto-compaction enabled.
 - Use pi's normal tool and transcript UI. Historical `[Claude Code · ...]` markers remain readable for old sessions.
 - Explicit host hooks supplied with `PI_CLAUDE_CLI_SETTINGS` and managed Claude policy remain in force. Do not use `--bare`: it disables subscription authentication and hooks.
-- The `claude-rate-limit` status reports subscription state outside conversation content.
+- The `claude-rate-limit` and `claude-subagents` statuses report subscription and sub-agent state outside conversation content. pi's terminal footer shows them as one readable line (`Claude 5h · 92% · resets 19:20`); RPC hosts such as Phosphor get the JSON payload.
+- The CLI runs in each pi session's own working directory, also for sessions pi runs in-process with a different cwd (sub-agents in another repository, worktree-per-task hosts).
 - One-shot hosts should set `PI_CLAUDE_CLI_KEEPALIVE_MS=0` so a parked process does not delay exit, and `PI_CLAUDE_CLI_EPHEMERAL=1` so a run on the legacy path leaves nothing behind either.
 
 ## Configuration

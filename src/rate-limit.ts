@@ -62,3 +62,74 @@ export function rateLimitIdentity(payload: RateLimitPayload): string {
   const { observedAt: _observedAt, ...rest } = payload;
   return JSON.stringify(rest);
 }
+
+/** Short window names for a one-line footer; unknown types pass through. */
+function shortWindow(type: unknown): string {
+  switch (type) {
+    case "five_hour":
+      return "5h";
+    case "seven_day":
+    case "seven_day_overage_included":
+      return "7d";
+    case "seven_day_oauth_apps":
+      return "7d apps";
+    case "seven_day_opus":
+      return "7d Opus";
+    case "seven_day_sonnet":
+      return "7d Sonnet";
+    // Pay-as-you-go usage credits, not a plan window.
+    case "overage":
+      return "credits";
+    default:
+      return typeof type === "string" && type ? type.replace(/_/g, " ") : "";
+  }
+}
+
+/** "19:20" within a day, "Tue 19:20" further out. */
+function resetTime(
+  resetsAtSeconds: number,
+  nowSeconds: number,
+  timeZone?: string,
+): string {
+  const at = new Date(resetsAtSeconds * 1000);
+  const time = at.toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone,
+  });
+  if (resetsAtSeconds - nowSeconds < 24 * 60 * 60) return time;
+  const day = at.toLocaleDateString("en-GB", { weekday: "short", timeZone });
+  return `${day} ${time}`;
+}
+
+/**
+ * The same payload as one readable line, for pi's own terminal footer.
+ *
+ * Stock pi prints every status value verbatim, so the JSON a front-end parses
+ * showed up raw in the TUI footer (#55). Hosts that drive pi over RPC still
+ * get the JSON; see `publishRateLimit` in index.ts.
+ *
+ * e.g. `Claude 5h · 92% · resets 19:20`, `Claude 7d · limit reached · resets Tue 09:00`.
+ */
+export function formatRateLimitStatus(
+  payload: RateLimitPayload,
+  timeZone?: string,
+): string {
+  const window = shortWindow(payload.rateLimitType);
+  const parts = [window ? `Claude ${window}` : "Claude"];
+  if (payload.utilization !== null) {
+    parts.push(`${Math.max(0, Math.round(payload.utilization * 100))}%`);
+  }
+  if (payload.status === "rejected") parts.push("limit reached");
+  else if (payload.isUsingOverage) parts.push("using credits");
+  const resetsAt = payload.resetsAt;
+  if (
+    typeof resetsAt === "number" &&
+    Number.isFinite(resetsAt) &&
+    resetsAt > payload.observedAt
+  ) {
+    parts.push(`resets ${resetTime(resetsAt, payload.observedAt, timeZone)}`);
+  }
+  return parts.join(" · ");
+}

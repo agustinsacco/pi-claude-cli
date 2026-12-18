@@ -748,9 +748,17 @@ file. It travels a separate path end to end:
 
 ```
 provider.ts   rate_limit_event → options.onRateLimit(info)   (never touches pi's stream)
-index.ts      publishRateLimit → ctx.ui.setStatus("claude-rate-limit", json)
+index.ts      publishRateLimit → ctx.ui.setStatus("claude-rate-limit", json | text)
 front-end     reads the status key, renders it however it likes
 ```
+
+What goes on the key depends on pi's run mode (`ctx.mode`, pi 1.x). Stock
+pi's terminal UI prints every status value verbatim, so in `"tui"` mode the
+value is one readable line from `formatRateLimitStatus`, for example
+`Claude 5h · 92% · resets 19:20`. Every other mode (`"rpc"` for hosts such as
+Phosphor, `"json"`, `"print"`) and any pi too old to report a mode gets the
+JSON below. `claude-subagents` follows the same rule (`Claude: 2 sub-agents
+running`).
 
 The key is **`claude-rate-limit`** — deliberately neutral rather than
 namespaced to any one front-end, since it is account state any pi front-end

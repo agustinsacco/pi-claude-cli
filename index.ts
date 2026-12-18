@@ -28,7 +28,12 @@ import { cleanupRuntimeDir } from "./src/runtime-dir.js";
 import { retireAllCliProcesses } from "./src/cli-process.js";
 import { cliThinkingLevelMap } from "./src/thinking-config.js";
 import { rewriteOverflowMessage } from "./src/overflow.js";
-import { buildRateLimitPayload, rateLimitIdentity } from "./src/rate-limit.js";
+import {
+  buildRateLimitPayload,
+  formatRateLimitStatus,
+  rateLimitIdentity,
+} from "./src/rate-limit.js";
+import { formatTaskProgressStatus } from "./src/task-tracker.js";
 import type { TaskTrackerState } from "./src/types.js";
 import { usesPiContext } from "./src/context-policy.js";
 import { piContext } from "./src/pi-context.js";
@@ -60,7 +65,21 @@ const RATE_LIMIT_STATUS_KEY = "claude-rate-limit";
  * so the ctx handed to session_start is kept for its `ui.setStatus`.
  */
 let uiContext:
-  { ui?: { setStatus?(key: string, text?: string): void } } | undefined;
+  | {
+      ui?: { setStatus?(key: string, text?: string): void };
+      /** pi 1.x: "tui" | "rpc" | "json" | "print". Absent on older pi. */
+      mode?: string;
+    }
+  | undefined;
+
+/**
+ * pi's own terminal UI prints every status value verbatim, so it gets one
+ * readable line (#55). Everything else, an RPC host such as Phosphor included,
+ * gets the JSON it parses. A pi too old to report its mode keeps the JSON.
+ */
+function rendersStatusAsText(): boolean {
+  return uiContext?.mode === "tui";
+}
 /** Last payload pushed — the CLI repeats this event on every turn. */
 let lastRateLimitJson: string | undefined;
 
@@ -77,7 +96,9 @@ function publishRateLimit(info: Record<string, unknown>): void {
     setStatus.call(
       uiContext!.ui,
       RATE_LIMIT_STATUS_KEY,
-      JSON.stringify(payload),
+      rendersStatusAsText()
+        ? formatRateLimitStatus(payload)
+        : JSON.stringify(payload),
     );
   } catch {
     /* never break a turn over a status push */
@@ -112,10 +133,52 @@ function publishTaskProgress(state: TaskTrackerState): void {
     setStatus.call(
       uiContext!.ui,
       SUBAGENTS_STATUS_KEY,
-      state.tasks.length === 0 ? undefined : json,
+      state.tasks.length === 0
+        ? undefined
+        : rendersStatusAsText()
+          ? formatTaskProgressStatus(state)
+          : json,
     );
   } catch {
     /* never break a turn over a status push */
+  }
+}
+
+/**
+ * Working directory of each pi session, by session id (#51).
+ *
+ * pi's stream options carry the session id but not its cwd, so the provider
+ * fell back to process.cwd(). That is wrong for a session pi runs in-process
+ * with another cwd: a foreground sub-agent in another repository, a
+ * worktree-per-task orchestrator, an SDK host running several projects. The
+ * extension context does know the cwd, so record it when the session starts
+ * and before each agent run, and look it up at spawn.
+ */
+const sessionCwds = new Map<string, string>();
+
+function rememberSessionCwd(ctx: unknown): void {
+  const c = ctx as
+    | { cwd?: unknown; sessionManager?: { getSessionId?(): unknown } }
+    | undefined;
+  let id: unknown;
+  try {
+    id = c?.sessionManager?.getSessionId?.();
+  } catch {
+    return;
+  }
+  if (typeof id === "string" && id && typeof c?.cwd === "string" && c.cwd) {
+    sessionCwds.set(id, c.cwd);
+  }
+}
+
+function forgetSessionCwd(ctx: unknown): void {
+  const c = ctx as
+    { sessionManager?: { getSessionId?(): unknown } } | undefined;
+  try {
+    const id = c?.sessionManager?.getSessionId?.();
+    if (typeof id === "string") sessionCwds.delete(id);
+  } catch {
+    /* nothing recorded */
   }
 }
 
@@ -157,13 +220,10 @@ function ensureMcpSchema(
         }))
       : getCustomToolDefs(pi);
 
-    const { schemaPath, changed, version } = writeSchemaFile(toolDefs);
+    // No log on a new surface: a write to stderr lands on top of pi's prompt
+    // editor in the TUI (#50), and a new surface is routine, not news.
+    const { schemaPath, version } = writeSchemaFile(toolDefs);
     mcpSchema = { schemaPath, version };
-    if (changed) {
-      console.error(
-        `[pi-claude-cli] MCP config generated with ${toolDefs.length} custom tool(s)`,
-      );
-    }
   } catch (err) {
     if (usesPiContext()) throw err;
     console.warn(
@@ -229,6 +289,7 @@ export default function (pi: ExtensionAPI) {
 
     // Never change pi's active tools simply because this provider is installed.
     pi.on("session_start", async (_event: unknown, ctx: unknown) => {
+      rememberSessionCwd(ctx);
       await retireAllCliProcesses();
       uiContext = ctx as typeof uiContext;
       lastRateLimitJson = undefined;
@@ -242,8 +303,14 @@ export default function (pi: ExtensionAPI) {
       lastRateLimitJson = undefined;
       lastSubagentsJson = undefined;
     };
+    pi.on("before_agent_start", (_event: unknown, ctx: unknown) => {
+      rememberSessionCwd(ctx);
+    });
     pi.on("model_select", retire);
-    pi.on("session_shutdown", retire);
+    pi.on("session_shutdown", async (_event: unknown, ctx: unknown) => {
+      forgetSessionCwd(ctx);
+      await retire();
+    });
     pi.on("session_tree", retire);
     pi.on("session_compact", retire);
 
@@ -255,8 +322,13 @@ export default function (pi: ExtensionAPI) {
       const schema = ensureMcpSchema(pi, context);
       // The socket start is async; the provider awaits it inside its own
       // driver so streamSimple still returns the stream synchronously.
+      // pi never sets options.cwd; an explicit one (tests, hosts) still wins.
+      const cwd =
+        options?.cwd ??
+        (options?.sessionId ? sessionCwds.get(options.sessionId) : undefined);
       return streamViaCli(model, context, {
         ...options,
+        ...(cwd ? { cwd } : {}),
         mcpConfig: schema
           ? { ...schema, handoffSocket: ensureHandoffSocket() }
           : undefined,

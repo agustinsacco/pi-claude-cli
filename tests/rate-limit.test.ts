@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { buildRateLimitPayload, rateLimitIdentity } from "../src/rate-limit";
+import {
+  buildRateLimitPayload,
+  formatRateLimitStatus,
+  rateLimitIdentity,
+} from "../src/rate-limit";
 
 // Captured verbatim from claude 2.1.231 on a Team account that had gone past
 // its usage-credit allowance. This exact shape is what the UI has to render.
@@ -84,5 +88,62 @@ describe("rateLimitIdentity", () => {
       buildRateLimitPayload({ ...OVER_CREDITS, rateLimitType: "five_hour" }),
     );
     expect(fiveHour).not.toBe(rateLimitIdentity(at(1000)));
+  });
+});
+
+describe("formatRateLimitStatus (#55)", () => {
+  // Fri 2026-12-18 12:00:00 UTC
+  const NOW = 1797595200;
+  const fmt = (info: Record<string, unknown>) =>
+    formatRateLimitStatus(buildRateLimitPayload(info, NOW), "UTC");
+
+  it("names the window, the usage and the reset time on one line", () => {
+    expect(
+      fmt({
+        status: "allowed",
+        rateLimitType: "five_hour",
+        utilization: 0.92,
+        resetsAt: NOW + 2 * 3600 + 1200,
+      }),
+    ).toBe("Claude 5h · 92% · resets 14:20");
+  });
+
+  it("is never JSON, even for the payload from the report", () => {
+    const text = fmt({
+      status: "allowed",
+      resetsAt: NOW + 3600,
+      rateLimitType: "five_hour",
+      overageStatus: "rejected",
+      isUsingOverage: false,
+      utilization: null,
+      surpassedThreshold: null,
+    });
+    expect(text).toBe("Claude 5h · resets 13:00");
+    expect(text).not.toContain("{");
+  });
+
+  it("says when the limit is reached, with the day for a far reset", () => {
+    expect(
+      fmt({
+        status: "rejected",
+        rateLimitType: "seven_day",
+        utilization: 1,
+        resetsAt: NOW + 3 * 86400,
+      }),
+    ).toBe("Claude 7d · 100% · limit reached · resets Mon 12:00");
+  });
+
+  it("flags spending credits and calls the overage window credits", () => {
+    expect(fmt(OVER_CREDITS)).toBe("Claude credits · 101%");
+    expect(fmt({ rateLimitType: "five_hour", isUsingOverage: true })).toBe(
+      "Claude 5h · using credits",
+    );
+  });
+
+  it("drops a reset already in the past and copes with unknown windows", () => {
+    expect(fmt({ rateLimitType: "some_new_window", resetsAt: NOW - 10 })).toBe(
+      "Claude some new window",
+    );
+    expect(fmt({})).toBe("Claude");
   });
 });
