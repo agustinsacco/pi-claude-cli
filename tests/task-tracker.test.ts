@@ -5,6 +5,7 @@ import {
   ARGS_PREVIEW_LIMIT,
   createTaskTracker,
   isTaskSubtype,
+  formatTaskProgressStatus,
 } from "../src/task-tracker";
 import type { ClaudeTaskEvent } from "../src/types";
 
@@ -441,5 +442,21 @@ describe("skip_transcript", () => {
       t.apply(started("a1", { skip_transcript: true } as any)),
     ).toBeUndefined();
     expect(t.pendingAgents()).toBe(1);
+  });
+});
+
+describe("formatTaskProgressStatus (#55)", () => {
+  it("counts running and finished sub-agents in plain words", () => {
+    const state = (active: number, completed: number) =>
+      ({ tasks: [], active, completed }) as any;
+    expect(formatTaskProgressStatus(state(1, 0))).toBe(
+      "Claude: 1 sub-agent running",
+    );
+    expect(formatTaskProgressStatus(state(2, 3))).toBe(
+      "Claude: 2 sub-agents running · 3 done",
+    );
+    expect(formatTaskProgressStatus(state(0, 1))).toBe(
+      "Claude: 1 sub-agent done",
+    );
   });
 });

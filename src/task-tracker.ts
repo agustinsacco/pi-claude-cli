@@ -282,3 +282,16 @@ const TASK_SUBTYPES = new Set([
 export function isTaskSubtype(subtype: unknown): boolean {
   return typeof subtype === "string" && TASK_SUBTYPES.has(subtype);
 }
+
+/**
+ * Sub-agent state as one readable line, for pi's own terminal footer, which
+ * prints status values verbatim. RPC hosts get the JSON snapshot instead.
+ */
+export function formatTaskProgressStatus(state: TaskTrackerState): string {
+  const noun = (n: number) => (n === 1 ? "sub-agent" : "sub-agents");
+  if (state.active > 0) {
+    const done = state.completed > 0 ? ` · ${state.completed} done` : "";
+    return `Claude: ${state.active} ${noun(state.active)} running${done}`;
+  }
+  return `Claude: ${state.completed} ${noun(state.completed)} done`;
+}
