@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { connect } from "node:net";
-import { statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -23,6 +31,7 @@ import {
   defaultSocketPath,
   handoffSecret,
   handoffSecretFile,
+  ensureHandoffBrokerBound,
   HANDOFF_REQUEST_TIMEOUT_MS,
 } from "../src/handoff-broker";
 import type { HandoffCall, HandoffResult } from "../src/handoff-broker";
@@ -138,6 +147,88 @@ describe("handoff broker", () => {
     expect(handoffSecret()).toMatch(/^[0-9a-f]{64}$/);
     // Stable within the process: the CLI is spawned once with this path.
     expect(handoffSecretFile()).toBe(path);
+    cleanupRuntimeDir();
+  });
+
+  it("restores the secret file when something deletes it mid-process", () => {
+    // A long-lived pi process outlives the OS temp cleaner (macOS sweeps files
+    // under $TMPDIR it considers stale). Every CLI respawn hands the schema
+    // server this path; a missing file meant an empty secret, so every tool
+    // call came back "unauthorized handoff request: bad or missing secret".
+    const path = handoffSecretFile();
+    const secret = handoffSecret();
+    unlinkSync(path);
+
+    expect(handoffSecretFile()).toBe(path);
+    expect(readFileSync(path, "utf-8")).toBe(secret);
+    if (process.platform !== "win32") {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }
+    cleanupRuntimeDir();
+  });
+
+  it("restores the secret file when the whole runtime directory is gone", () => {
+    const path = handoffSecretFile();
+    const secret = handoffSecret();
+    rmSync(dirname(path), { recursive: true, force: true });
+
+    expect(handoffSecretFile()).toBe(path);
+    expect(readFileSync(path, "utf-8")).toBe(secret);
+    if (process.platform !== "win32") {
+      expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    }
+    cleanupRuntimeDir();
+  });
+
+  it("refuses to restore the secret into a directory someone else recreated", () => {
+    // On Linux the runtime directory lives in a shared /tmp and its name is on
+    // the schema server's argv. Once the temp cleaner removes it, another
+    // user can recreate it first; the secret must never be written there.
+    if (process.platform === "win32") return;
+    const path = handoffSecretFile();
+    rmSync(dirname(path), { recursive: true, force: true });
+    mkdirSync(dirname(path));
+    chmodSync(dirname(path), 0o755);
+
+    expect(() => handoffSecretFile()).toThrow(/no longer private/);
+    expect(existsSync(path)).toBe(false);
+    cleanupRuntimeDir();
+  });
+
+  it("rebinds the socket at the same path when its file is removed", async () => {
+    if (process.platform === "win32") return;
+    const received: HandoffCall[] = [];
+    registerHandoffTarget("s1", {
+      onHandoffCall: (c) => {
+        received.push(c);
+        c.respond({ content: [{ type: "text", text: "ok" }] });
+      },
+    });
+    const path = await startHandoffBroker(defaultSocketPath());
+    const secret = handoffSecret();
+    rmSync(dirname(path), { recursive: true, force: true });
+
+    expect(await ensureHandoffBrokerBound()).toBe(path);
+    expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
+    const reply = await request(path, {
+      type: "call",
+      session: "s1",
+      toolUseId: "t1",
+      name: "search",
+      arguments: {},
+      secret,
+    });
+    expect(JSON.parse(reply).content[0].text).toBe("ok");
+    expect(received).toHaveLength(1);
+    cleanupRuntimeDir();
+  });
+
+  it("leaves a socket that is still there alone", async () => {
+    if (process.platform === "win32") return;
+    const path = await startHandoffBroker(defaultSocketPath());
+    const before = statSync(path).ino;
+    expect(await ensureHandoffBrokerBound()).toBe(path);
+    expect(statSync(path).ino).toBe(before);
     cleanupRuntimeDir();
   });
 

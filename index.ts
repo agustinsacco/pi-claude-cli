@@ -19,7 +19,11 @@ import {
   writeSchemaFile,
   cleanupMcpConfigFiles,
 } from "./src/mcp-config.js";
-import { startHandoffBroker, stopHandoffBroker } from "./src/handoff-broker.js";
+import {
+  ensureHandoffBrokerBound,
+  startHandoffBroker,
+  stopHandoffBroker,
+} from "./src/handoff-broker.js";
 import { cleanupRuntimeDir } from "./src/runtime-dir.js";
 import { retireAllCliProcesses } from "./src/cli-process.js";
 import { cliThinkingLevelMap } from "./src/thinking-config.js";
@@ -178,7 +182,16 @@ function ensureMcpSchema(
 let handoffSocket: string | undefined;
 let handoffSocketAttempted = false;
 async function ensureHandoffSocket(): Promise<string | undefined> {
-  if (handoffSocket || handoffSocketAttempted) return handoffSocket;
+  if (handoffSocket) {
+    try {
+      await ensureHandoffBrokerBound();
+    } catch (err) {
+      // Calls will fail to connect and report it; say why once per failure.
+      console.warn("[pi-claude-cli] handoff socket could not be rebound:", err);
+    }
+    return handoffSocket;
+  }
+  if (handoffSocketAttempted) return handoffSocket;
   handoffSocketAttempted = true;
   try {
     handoffSocket = await startHandoffBroker();

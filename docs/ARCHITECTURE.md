@@ -345,6 +345,14 @@ secret — lives in one private per-process directory created by
   the secret to exactly the user the directory mode keeps out.
 - The directory is removed on exit. A `SIGKILL`ed process leaks it, but leaks a
   `0700` directory nobody else can open.
+- A pi process can outlive the OS temp cleaner (macOS sweeps stale items under
+  `$TMPDIR`; systemd-tmpfiles ages out `/tmp`). Every write goes through
+  `ensureRuntimeDir()`, which recreates the directory at the same path and then
+  checks it is a real directory, owned by this user, with no group or other
+  access. Creation is not recursive, so a directory another user made first
+  fails that check and nothing is written. Files staged once (the secret, the
+  schema, the legacy config) are restored from memory before each spawn, and the
+  broker rebinds its socket at the same path if the file is gone.
 
 Until 0.8.2 these were pid-named files written straight into `os.tmpdir()` with
 whatever the umask allowed — on Linux a `0755` socket and `0644` configs in a

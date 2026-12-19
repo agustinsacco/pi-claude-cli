@@ -25,10 +25,14 @@
  */
 
 import { createHash } from "node:crypto";
-import { writeFileSync, unlinkSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runtimeFile, RUNTIME_FILE_MODE } from "./runtime-dir.js";
+import {
+  ensureRuntimeFile,
+  runtimeFile,
+  writeRuntimeFile,
+} from "./runtime-dir.js";
 
 /** The name pi's schema server goes by in every MCP config written here. */
 export const MCP_SERVER_NAME = "custom-tools";
@@ -144,8 +148,12 @@ export function writeSchemaFile(toolDefs: McpToolDef[]): SchemaFileWrite {
   const schemaPath = runtimeFile(`mcp-schemas-${version}.json`);
   const changed = !schemaPaths.has(schemaPath);
   if (changed) {
-    writeFileSync(schemaPath, schemaJson, { mode: RUNTIME_FILE_MODE });
+    writeRuntimeFile(schemaPath, schemaJson);
     schemaPaths.add(schemaPath);
+  } else {
+    // Same surface, so same version: restore the file if the OS temp cleaner
+    // removed it. Not a change, so no new version and no process retirement.
+    ensureRuntimeFile(schemaPath, schemaJson);
   }
   return { schemaPath, changed, version };
 }
@@ -161,19 +169,20 @@ export function writeMcpConfig(toolDefs: McpToolDef[]): McpConfigWrite {
   const configPath = configFilePath();
   const { schemaPath, changed } = writeSchemaFile(toolDefs);
 
-  if (configSchemaPath !== schemaPath) {
-    const config = {
-      mcpServers: {
-        [MCP_SERVER_NAME]: {
-          command: "node",
-          args: [serverPath(), schemaPath],
-        },
+  const config = JSON.stringify({
+    mcpServers: {
+      [MCP_SERVER_NAME]: {
+        command: "node",
+        args: [serverPath(), schemaPath],
       },
-    };
-    writeFileSync(configPath, JSON.stringify(config), {
-      mode: RUNTIME_FILE_MODE,
-    });
+    },
+  });
+  if (configSchemaPath !== schemaPath) {
+    writeRuntimeFile(configPath, config);
     configSchemaPath = schemaPath;
+  } else {
+    // Unchanged config: restore it if the OS temp cleaner removed it.
+    ensureRuntimeFile(configPath, config);
   }
 
   return { configPath, changed };
@@ -204,9 +213,7 @@ export function writeSessionMcpConfig(
       [MCP_SERVER_NAME]: { command: "node", args: args.filter(Boolean) },
     },
   };
-  writeFileSync(configPath, JSON.stringify(config), {
-    mode: RUNTIME_FILE_MODE,
-  });
+  writeRuntimeFile(configPath, JSON.stringify(config));
   sessionConfigPaths.add(configPath);
   return configPath;
 }

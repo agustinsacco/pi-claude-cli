@@ -20,7 +20,14 @@
  * Created lazily: a pi session that never spawns the CLI leaves nothing behind.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +45,78 @@ export function runtimeDir(): string {
 /** Path to `name` inside the private directory. */
 export function runtimeFile(name: string): string {
   return join(runtimeDir(), name);
+}
+
+/**
+ * Make sure the private directory is still there and still private, before
+ * anything is written into it. Returns its path.
+ *
+ * A pi process can outlive the OS temp cleaner: macOS removes items under
+ * $TMPDIR it considers stale, and systemd-tmpfiles ages out `/tmp` on Linux.
+ * The directory is recreated at the same path, because live CLI processes
+ * already hold paths inside it.
+ *
+ * On Linux that path sits in a world-writable `/tmp`, and its name is visible
+ * in the schema server's argv. Once the directory is gone, another local user
+ * can create it first and own it; writing MCP configs (which name the command
+ * the CLI runs) or the handoff secret into it would hand them this session.
+ * So it is created without `recursive` (an existing directory is not taken
+ * over silently) and then checked: a real directory, owned by this user, no
+ * access for anyone else. Anything else throws, and nothing is written.
+ */
+export function ensureRuntimeDir(): string {
+  const path = runtimeDir();
+  if (!existsSync(path)) {
+    try {
+      mkdirSync(path, { mode: 0o700 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+    }
+  }
+  assertPrivateDir(path);
+  return path;
+}
+
+function assertPrivateDir(path: string): void {
+  // Windows has no POSIX owner or mode bits; tmpdir() there is per-user.
+  if (process.platform === "win32") return;
+  const stat = lstatSync(path);
+  const uid = process.getuid?.();
+  const notPrivate =
+    !stat.isDirectory() ||
+    stat.isSymbolicLink() ||
+    (uid !== undefined && stat.uid !== uid) ||
+    (stat.mode & 0o077) !== 0;
+  if (notPrivate) {
+    throw new Error(
+      `[pi-claude-cli] runtime directory ${path} is no longer private to this user; refusing to write into it. Restart pi to get a new one.`,
+    );
+  }
+}
+
+/**
+ * Write a runtime file (mode 0600), restoring the private directory first if
+ * it was removed. For files written on every change or every spawn.
+ */
+export function writeRuntimeFile(path: string, content: string): void {
+  ensureRuntimeDir();
+  writeFileSync(path, content, { encoding: "utf-8", mode: RUNTIME_FILE_MODE });
+}
+
+/**
+ * Write `content` to `path` unless the file is already there, restoring the
+ * private directory if it is gone. Returns true when it wrote.
+ *
+ * For files staged once per process and read again at every CLI spawn. A
+ * deleted secret file turned every tool call into "unauthorized handoff
+ * request: bad or missing secret" until pi restarted. The caller keeps the
+ * content in memory, so restoring it is exact.
+ */
+export function ensureRuntimeFile(path: string, content: string): boolean {
+  ensureRuntimeDir();
+  if (existsSync(path)) return false;
+  writeFileSync(path, content, { mode: RUNTIME_FILE_MODE });
+  return true;
 }
 
 /**
