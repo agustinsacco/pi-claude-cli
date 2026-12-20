@@ -536,7 +536,8 @@ export function streamViaCli(
           ? undefined
           : piSessionId;
       let mode: "spawn" | "turn" | "handoff" = "spawn";
-      // User messages this call adds, and the system update riding with them.
+      // Tool results and user messages this call adds, and the system update riding with them.
+      let handoffResults: any[] = [];
       let userDelta: any[] = [];
       let update = "";
       const parkedCli = sessionKey
@@ -577,6 +578,7 @@ export function streamViaCli(
               parkedCli.canContinueHandoff(ids)
             ) {
               mode = "handoff";
+              handoffResults = toolResults;
               userDelta = rest;
             }
           } else if (n === 0 && usersOnly) {
@@ -1255,8 +1257,7 @@ export function streamViaCli(
         // sends both in the same request.
         if (userDelta.length > 0)
           live.writeUser(withUpdate(update, replayPiMessages(userDelta)));
-        for (const m of delta) {
-          if (m?.role !== "toolResult") continue;
+        for (const m of handoffResults) {
           live.deliverHandoffResult(
             String(m.toolCallId ?? ""),
             toHandoffResult(m),

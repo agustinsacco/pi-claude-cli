@@ -438,6 +438,109 @@ describe("cache continuity", () => {
       expect(spawn).toHaveBeenCalledTimes(1);
       expect(textOf(userWrites(procAt(0)).at(-1))).toContain("second");
     });
+
+    it("delivers an aborted tool result and new prompt across an aborted assistant message", async () => {
+      const { answers, history } = await startHandoff([
+        { role: "user", content: "run the command" },
+      ]);
+      const order: string[] = [];
+      const received: HandoffResult[] = [];
+      const origWrite = procAt(0).stdin.write;
+      procAt(0).stdin.write = vi.fn((s: string) => {
+        order.push(JSON.parse(s).type);
+        return origWrite(s);
+      });
+      answers.push = (r: HandoffResult) => {
+        order.push("tool result");
+        return received.push(r);
+      };
+
+      const abortedResult = {
+        ...toolResult("t1", "Command aborted"),
+        isError: true,
+      };
+      const abortedAssistant = {
+        role: "assistant",
+        provider: "pi-claude-cli",
+        api: "pi-claude-cli",
+        stopReason: "aborted",
+        content: [],
+      };
+      const secondMessages = [
+        ...history,
+        abortedResult,
+        abortedAssistant,
+        { role: "user", content: "do something else" },
+      ];
+      streamViaCli(model, { messages: secondMessages }, opts() as any);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(["user", "tool result"]);
+      expect(received).toEqual([
+        { content: [{ type: "text", text: "Command aborted" }], isError: true },
+      ]);
+      expect(textOf(userWrites(procAt(0)).at(-1))).toContain(
+        "do something else",
+      );
+
+      procAt(0).stdout.write(reply("on it") + endTurn);
+      await settle();
+      expect(doneOf(1).reason).toBe("stop");
+      expect(doneOf(1).message.content[0].text).toBe("on it");
+      expect(parkedCliProcessCount()).toBe(1);
+
+      // A subsequent turn continues on the same warm process.
+      streamViaCli(
+        model,
+        {
+          messages: [
+            ...secondMessages,
+            assistant(1),
+            { role: "user", content: "thanks" },
+          ],
+        },
+        opts() as any,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(textOf(userWrites(procAt(0)).at(-1))).toContain("thanks");
+    });
+
+    it("delivers an aborted tool result even with no trailing user message", async () => {
+      const { answers, history } = await startHandoff([
+        { role: "user", content: "run the command" },
+      ]);
+      streamViaCli(
+        model,
+        {
+          messages: [
+            ...history,
+            { ...toolResult("t1", "Command aborted"), isError: true },
+            {
+              role: "assistant",
+              provider: "pi-claude-cli",
+              api: "pi-claude-cli",
+              stopReason: "aborted",
+              content: [],
+            },
+          ],
+        },
+        opts() as any,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(answers).toEqual([
+        { content: [{ type: "text", text: "Command aborted" }], isError: true },
+      ]);
+      expect(userWrites(procAt(0))).toHaveLength(1);
+
+      procAt(0).stdout.write(reply("recovered") + endTurn);
+      await settle();
+      expect(doneOf(1).reason).toBe("stop");
+      expect(parkedCliProcessCount()).toBe(1);
+    });
   });
 
   describe("cache lifetime", () => {
