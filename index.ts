@@ -7,6 +7,7 @@
 
 import { getBuiltinModels as getModels } from "@earendil-works/pi-ai/providers/all";
 import { registerApiProvider } from "@earendil-works/pi-ai/compat";
+import type { Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { streamViaCli } from "./src/provider.js";
 import {
@@ -270,7 +271,7 @@ export default function (pi: ExtensionAPI) {
     validateCliPresence(); // throws if CLI not on PATH
     validateCliAuth(); // warns if not authenticated
 
-    const models = getModels("anthropic").map((model) => ({
+    const toCliModel = (model: Model<"anthropic-messages">) => ({
       id: model.id,
       name: model.name,
       reasoning: model.reasoning,
@@ -285,11 +286,20 @@ export default function (pi: ExtensionAPI) {
       // offered xhigh/max on budget models that ignore effort, xhigh on
       // Opus/Sonnet 4.6, and `off` on models whose thinking cannot be off.
       thinkingLevelMap: cliThinkingLevelMap(model),
-    }));
+    });
+    const models = getModels("anthropic").map(toCliModel);
 
     // Never change pi's active tools simply because this provider is installed.
-    pi.on("session_start", async (_event: unknown, ctx: unknown) => {
+    pi.on("session_start", async (_event: unknown, ctx: any) => {
       rememberSessionCwd(ctx);
+      const known = new Set(models.map((m) => m.id));
+      const added = (ctx?.modelRegistry?.getAll?.() ?? []).filter(
+        (m: any) => m.provider === "anthropic" && !known.has(m.id),
+      );
+      if (added.length) {
+        models.push(...added.map(toCliModel));
+        registerCliProvider();
+      }
       await retireAllCliProcesses();
       uiContext = ctx as typeof uiContext;
       lastRateLimitJson = undefined;
@@ -355,13 +365,15 @@ export default function (pi: ExtensionAPI) {
       return rewriteOverflowMessage(event?.message ?? {}, ctx?.model?.provider);
     });
 
-    pi.registerProvider(PROVIDER_ID, {
-      baseUrl: "pi-claude-cli",
-      apiKey: "unused",
-      api: "pi-claude-cli",
-      models,
-      streamSimple: streamFn,
-    });
+    const registerCliProvider = () =>
+      pi.registerProvider(PROVIDER_ID, {
+        baseUrl: "pi-claude-cli",
+        apiKey: "unused",
+        api: "pi-claude-cli",
+        models: [...models],
+        streamSimple: streamFn,
+      });
+    registerCliProvider();
   } catch (err) {
     console.error(`[pi-claude-cli] Failed to register provider:`, err);
   }

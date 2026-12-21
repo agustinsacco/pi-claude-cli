@@ -126,6 +126,36 @@ describe("provider registration (default export)", () => {
     expect(firstModel.maxTokens).toBe(8192);
     expect(firstModel.cost).toBeDefined();
   });
+
+  it("adds anthropic models from pi's refreshed catalog at session start", async () => {
+    const registerProvider = vi.fn();
+    const handlers: Record<string, any> = {};
+    const mockPi = {
+      registerProvider,
+      on: vi.fn((name: string, fn: any) => (handlers[name] = fn)),
+    } as any;
+
+    const mod = await import("../index");
+    mod.default(mockPi);
+
+    const newer = {
+      ...mockModels[1],
+      id: "claude-opus-9-9",
+      name: "Claude Opus 9.9",
+    };
+    const getAll = vi.fn(() => [
+      ...mockModels,
+      newer,
+      { ...newer, provider: "openai", id: "gpt-x" },
+    ]);
+    await handlers.session_start({}, { modelRegistry: { getAll } });
+    expect(registerProvider).toHaveBeenCalledTimes(2);
+    const ids = registerProvider.mock.calls[1][1].models.map((m: any) => m.id);
+    expect(ids).toEqual([...mockModels.map((m) => m.id), "claude-opus-9-9"]);
+
+    await handlers.session_start({}, { modelRegistry: { getAll } });
+    expect(registerProvider).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("streamViaCli", () => {
