@@ -211,6 +211,31 @@ describe("cache continuity", () => {
     },
   );
 
+  it("a rewritten history mid-tool costs one respawn, not one per step", async () => {
+    const { history } = await startHandoff([
+      { role: "user", content: "read the page" },
+    ]);
+    // Something edited an earlier message while the tool ran.
+    history[0] = { role: "user", content: "read the page " };
+    const second = [...history, toolResult("t1", "page text")];
+    streamViaCli(model, { messages: second }, opts() as any);
+    await vi.advanceTimersByTimeAsync(3_000); // the old process is ended first
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(procAt(0).stdin.end).toHaveBeenCalled(); // replaced, not left parked
+    procAt(1).stdout.write(toolUse("t2", "fetch_content"));
+    await settle();
+    expect(parkedCliProcessCount()).toBe(1);
+
+    // The new process holds the session, so the next step continues on it.
+    streamViaCli(
+      model,
+      { messages: [...second, assistant(1), toolResult("t2", "more")] },
+      opts() as any,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
   it("a message sent while a tool ran joins the same turn, after the results", async () => {
     const { answers, history } = await startHandoff([
       { role: "user", content: "read the page" },

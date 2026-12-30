@@ -306,6 +306,15 @@ function continuesHistory(cli: CliProcess, messages: any[]): boolean {
   );
 }
 
+function trailingToolResultIds(messages: any[]): string[] {
+  let i = messages.length;
+  while (i > 0 && messages[i - 1]?.role === "user") i--;
+  const ids: string[] = [];
+  while (i > 0 && messages[i - 1]?.role === "toolResult")
+    ids.push(String(messages[--i].toolCallId ?? ""));
+  return ids;
+}
+
 /** A system-prompt update block ahead of the user content it rides with. */
 function withUpdate(update: string, blocks: any[]): any[] {
   return update ? [{ type: "text", text: update }, ...blocks] : blocks;
@@ -532,7 +541,12 @@ export function streamViaCli(
         : undefined;
       const sessionKey =
         options?.cacheRetention === "none" ||
-        (piOwned && peeked?.turnActive && !continuesHistory(peeked, messages))
+        (piOwned &&
+          peeked?.turnActive &&
+          !continuesHistory(peeked, messages) &&
+          // The answers to the calls it waits on are the session's own next
+          // step: replace that process once, do not leave it parked.
+          !peeked.canContinueHandoff(trailingToolResultIds(messages)))
           ? undefined
           : piSessionId;
       let mode: "spawn" | "turn" | "handoff" = "spawn";
